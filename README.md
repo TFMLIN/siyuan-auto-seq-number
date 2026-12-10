@@ -21,7 +21,8 @@ After installing the plugin, a button appears in the top-right corner to generat
 If the current note is configured as enabled, numbering will also refresh when opening or refreshing the note.
 After installation, configure it in plugin settings:
 - Default Enable: If enabled, new notes turn on auto numbering by default.
-- Real-time Update: If enabled and current note numbering is enabled, numbering updates when creating a new block. (It updates after 2 seconds of inactivity to avoid interrupting editing.)
+- Real-time Update: If enabled and current note numbering is enabled, numbering updates when creating a new block. Updates are triggered by editing events (not polling), and run after a configurable delay once typing stops, to avoid interrupting editing.
+- Real-time Update Delay (ms): Range 0-10000, default 300. 0 updates immediately while typing a heading; larger values are lighter on performance but less responsive, and are recommended for large documents.
 - h1-h6 heading format: Numbering format for each level (see settings page description).
 - Reset: Reset all settings. SiYuan will restart after clicking. Per-document enable/disable states are preserved.
 

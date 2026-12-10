@@ -3,6 +3,8 @@
     "defaultEnabledDesc": "Whether to enable auto-numbering by default for new documents",
     "realTimeUpdate": "Real-time Update",
     "realTimeUpdateDesc": "If auto-numbering is enabled, whether to update in real-time during editing.\nLag warning!",
+    "realtimeUpdateDelay": "Real-time Update Delay (ms)",
+    "realtimeUpdateDelayDesc": "How long to wait before updating numbers after editing a heading (0-10000 ms). 0 updates immediately; smaller values feel faster but may lag on large documents. Default: 300.",
     "headerFormat": "h{1} Header Format",
     "headerFormatDesc": "Use {1}, {2}, etc. as number placeholders",
     "useChineseNumbers": "Use Chinese Numbers",

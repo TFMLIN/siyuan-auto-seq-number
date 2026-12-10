@@ -10,6 +10,8 @@ export interface IPluginConfig {
     defaultEnabled: boolean;
     // 是否实时更新
     realTimeUpdate: boolean;
+    // 实时更新延迟（毫秒），0 表示编辑事件后立即更新
+    realtimeUpdateDelay: number;
     // 每个文档的启用状态
     docEnableStatus: Record<string, boolean>;
 }

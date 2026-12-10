@@ -19,6 +19,12 @@ import {
 import { resolveDocEnabled } from "./plugin/doc_enable";
 import { resolveDocId } from "./plugin/doc_id";
 import { routeToggleNumbering } from "./plugin/index_controller";
+import {
+    DEFAULT_REALTIME_UPDATE_DELAY,
+    MAX_REALTIME_UPDATE_DELAY,
+    MIN_REALTIME_UPDATE_DELAY,
+    normalizeRealtimeUpdateDelay,
+} from "./plugin/realtime_delay";
 import { shouldQueueRealtimeUpdateFromInput } from "./plugin/realtime_input";
 import { resolveRealtimeUpdateDecision } from "./plugin/realtime_trigger";
 import { createNumberingService, NumberingService } from "./services/numbering_service";
@@ -41,13 +47,15 @@ const DEFAULT_CONFIG: IPluginConfig = {
     useChineseNumbers: [false, false, false, false, false, false],
     defaultEnabled: true,
     realTimeUpdate: false,
+    realtimeUpdateDelay: DEFAULT_REALTIME_UPDATE_DELAY,
     docEnableStatus: {},
 };
 
 export default class HeaderNumberPlugin extends Plugin {
     public config!: IPluginConfig;
     private updateTimer: number | null = null;
-    private lastInputTime = 0;
+    private updateInFlight = false;
+    private pendingUpdate = false;
     private activeDocId: string | null = null;
     private activeProtyle: any;
     private shouldUpdate = false;
@@ -111,6 +119,34 @@ export default class HeaderNumberPlugin extends Plugin {
                 });
 
                 container.appendChild(checkbox);
+                return container;
+            },
+        });
+
+        // 添加实时更新延迟设置
+        this.setting.addItem({
+            title: this.i18n.realtimeUpdateDelay,
+            description: this.i18n.realtimeUpdateDelayDesc,
+            createActionElement: () => {
+                const container = document.createElement("div");
+                container.className = "setting-item__action";
+
+                const input = document.createElement("input");
+                input.type = "number";
+                input.className = "b3-text-field fn__flex-1";
+                input.min = String(MIN_REALTIME_UPDATE_DELAY);
+                input.max = String(MAX_REALTIME_UPDATE_DELAY);
+                input.step = "50";
+                input.value = String(
+                    normalizeRealtimeUpdateDelay(this.config.realtimeUpdateDelay)
+                );
+                input.addEventListener("change", () => {
+                    this.config.realtimeUpdateDelay =
+                        normalizeRealtimeUpdateDelay(input.value);
+                    input.value = String(this.config.realtimeUpdateDelay);
+                });
+
+                container.appendChild(input);
                 return container;
             },
         });
@@ -202,6 +238,7 @@ export default class HeaderNumberPlugin extends Plugin {
                         ],
                         defaultEnabled: true,
                         realTimeUpdate: false,
+                        realtimeUpdateDelay: DEFAULT_REALTIME_UPDATE_DELAY,
                         docEnableStatus:
                             this.data[STORAGE_NAME].docEnableStatus, //不删除保存的单独文档设置
                     };
@@ -257,9 +294,7 @@ export default class HeaderNumberPlugin extends Plugin {
 
     async onunload() {
         // 清理定时器
-        if (this.updateTimer) {
-            clearTimeout(this.updateTimer);
-        }
+        this.removeTimer();
         // 移除事件监听
         this.eventBus.off("loaded-protyle-dynamic", this.onProtyleLoaded);
         this.eventBus.off("loaded-protyle-static", this.onProtyleLoaded);
@@ -278,6 +313,9 @@ export default class HeaderNumberPlugin extends Plugin {
             // 如果存在配置的键值，则将配置的键值赋值给config
             config = Object.assign(config, stored);
         }
+        config.realtimeUpdateDelay = normalizeRealtimeUpdateDelay(
+            config.realtimeUpdateDelay
+        );
         return config;
     }
 
@@ -304,6 +342,7 @@ export default class HeaderNumberPlugin extends Plugin {
             this.eventBus.off("ws-main", this.onEdited);
             this.realtimeListenerBound = false;
             this.shouldUpdate = false;
+            this.pendingUpdate = false;
             this.removeTimer();
         }
 
@@ -502,7 +541,6 @@ export default class HeaderNumberPlugin extends Plugin {
     };
 
     private onEdited = async (e: CustomEvent) => {
-        this.lastInputTime = Date.now();
         if (!this.isDocEnabled(this.activeDocId)) return;
         if (!e.detail)
             return;
@@ -548,50 +586,64 @@ export default class HeaderNumberPlugin extends Plugin {
     };
 
     private queueUpdate() {
+        // 更新进行中时只记录待执行，由 finally 补一次，避免 0 延迟下空转
+        if (this.updateInFlight) {
+            this.pendingUpdate = true;
+            return;
+        }
+
         this.removeTimer();
 
-        // 设置新的定时器
-        this.updateTimer = window.setTimeout(async () => {
-            // 检查是否距离最后一次输入已经过去2秒
-            if (Date.now() - this.lastInputTime >= 2000) {
-                if (this.shouldUpdate) {
-                    try {
-                        const policy = resolveDynamicLoadingPolicy(
-                            this.activeDocId
-                        );
+        // 编辑事件驱动的防抖：每次事件重置定时器，到期立即执行
+        this.updateTimer = window.setTimeout(() => {
+            this.updateTimer = null;
+            void this.flushRealtimeUpdate();
+        }, normalizeRealtimeUpdateDelay(this.config.realtimeUpdateDelay)) as unknown as number;
+    }
 
-                        if (
-                            policy.useDocumentSourceWhenAvailable &&
-                            this.activeDocId
-                        ) {
-                            await this.updateDocNumberingById(
-                                this.activeDocId,
-                                "realtime"
-                            );
-                        } else if (
-                            policy.allowLoadedDomFallbackForUpdate &&
-                            this.activeProtyle
-                        ) {
-                            const domUpdates = await this.applyDomNumberingFallback(
-                                this.activeProtyle
-                            );
-                            if (Object.keys(domUpdates).length > 0) {
-                                this.restoreActiveBlockCursor();
-                                this.shouldUpdate = false;
-                                return;
-                            }
-                        } else if (this.activeProtyle) {
-                            this.shouldUpdate = false;
-                        }
-                    } catch (error) {
-                        console.error(this.i18n.updateError, error);
-                    }
+    private async flushRealtimeUpdate() {
+        if (
+            !this.config.realTimeUpdate ||
+            !this.shouldUpdate ||
+            !this.isDocEnabled(this.activeDocId)
+        ) {
+            return;
+        }
+
+        this.updateInFlight = true;
+        try {
+            const policy = resolveDynamicLoadingPolicy(this.activeDocId);
+
+            if (policy.useDocumentSourceWhenAvailable && this.activeDocId) {
+                await this.updateDocNumberingById(this.activeDocId, "realtime");
+            } else if (
+                policy.allowLoadedDomFallbackForUpdate &&
+                this.activeProtyle
+            ) {
+                const domUpdates = await this.applyDomNumberingFallback(
+                    this.activeProtyle
+                );
+                if (Object.keys(domUpdates).length > 0) {
+                    this.restoreActiveBlockCursor();
+                    this.shouldUpdate = false;
+                    return;
                 }
-            } else {
-                // 如果还没到2秒，重新设置定时器
-                this.queueUpdate();
+            } else if (this.activeProtyle) {
+                this.shouldUpdate = false;
             }
-        }, 2000) as unknown as number;
+        } catch (error) {
+            console.error(this.i18n.updateError, error);
+        } finally {
+            this.updateInFlight = false;
+            // 更新期间又有编辑事件时，补一次执行
+            if (this.pendingUpdate) {
+                this.pendingUpdate = false;
+                if (this.config.realTimeUpdate) {
+                    this.shouldUpdate = true;
+                    this.queueUpdate();
+                }
+            }
+        }
     }
 
     private isDocEnabled(docId: string | null): boolean {
@@ -611,9 +663,8 @@ export default class HeaderNumberPlugin extends Plugin {
     private disableDoc(docId: string | null) {
         if (!docId) return;
         this.shouldUpdate = false;
-        if (this.updateTimer) {
-            clearTimeout(this.updateTimer);
-        }
+        this.pendingUpdate = false;
+        this.removeTimer();
         this.config.docEnableStatus[docId] = false;
         this.saveConfig();
     }
@@ -863,6 +914,7 @@ export default class HeaderNumberPlugin extends Plugin {
     private removeTimer() {
         if (this.updateTimer) {
             clearTimeout(this.updateTimer);
+            this.updateTimer = null;
         }
     }
 
